@@ -25,32 +25,58 @@ module Spwf
     # Numo::DFloat: :preferred and :opposite direction energy, and their
     # difference :opponent (the direction-selective response R).
     def energy(frames)
-      quad = temporal_quadrature(frames)
-      preferred = direction_energy(quad, sign: 1)
-      opposite = direction_energy(quad, sign: -1)
-      { preferred: preferred, opposite: opposite, opponent: preferred - opposite }
+      stream.push(frames)
+    end
+
+    # A stateful run over a video arriving in chunks; see Stream.
+    def stream(init: :zero)
+      Stream.new(self, init: init)
+    end
+
+    # frames correlated with the spatial pair: [G_even, G_odd], each (T, H, W).
+    # Frame-independent, so it needs no state across chunks.
+    def spatial_responses(frames)
+      [spatial_correlate(frames, spatial.p), spatial_correlate(frames, spatial.q)]
+    end
+
+    # The temporal-filter state of one video. Pushing frames in chunks of any
+    # size gives exactly what #energy gives for the whole video. init: is
+    # GammaCascadeFilter::Stream's: :zero matches #energy, :first_frame avoids
+    # the start-up transient of a scene that is already bright.
+    class Stream
+      def initialize(motion_energy, init: :zero)
+        @motion_energy = motion_energy
+        fast = motion_energy.fast
+        slow = motion_energy.slow
+        @fast_even = fast.stream(init: init)
+        @fast_odd = fast.stream(init: init)
+        @slow_even = slow.stream(init: init)
+        @slow_odd = slow.stream(init: init)
+      end
+
+      # frames: (T, H, W), the next T frames. Returns #energy's Hash for them.
+      def push(frames)
+        even, odd = @motion_energy.spatial_responses(frames)
+        quad = { fast_even: @fast_even.push(even), fast_odd: @fast_odd.push(odd),
+                 slow_even: @slow_even.push(even), slow_odd: @slow_odd.push(odd) }
+        preferred = direction_energy(quad, sign: 1)
+        opposite = direction_energy(quad, sign: -1)
+        { preferred: preferred, opposite: opposite, opponent: preferred - opposite }
+      end
+
+      private
+
+      # sign: 1 for the preferred direction (L1 = fast_even + slow_odd,
+      # L2 = fast_odd - slow_even), -1 for the opposite direction (the
+      # odd-term sign flipped, context/motion_energy_detailed.md section 1).
+      def direction_energy(quad, sign:)
+        l1 = quad[:fast_even] + (sign * quad[:slow_odd])
+        l2 = quad[:fast_odd] - (sign * quad[:slow_even])
+        (l1**2) + (l2**2)
+      end
     end
 
     private
-
-    # The 4 space-time-separable components L1/L2 (and their opponent-
-    # direction counterparts) are built from: G_even/G_odd spatially
-    # correlated, each then temporally filtered by fast and slow.
-    def temporal_quadrature(frames)
-      even_t = spatial_correlate(frames, spatial.p)
-      odd_t = spatial_correlate(frames, spatial.q)
-      { fast_even: fast.apply(even_t), fast_odd: fast.apply(odd_t),
-        slow_even: slow.apply(even_t), slow_odd: slow.apply(odd_t) }
-    end
-
-    # sign: 1 for the preferred direction (L1 = fast_even + slow_odd,
-    # L2 = fast_odd - slow_even), -1 for the opposite direction (the
-    # odd-term sign flipped, context/motion_energy_detailed.md section 1).
-    def direction_energy(quad, sign:)
-      l1 = quad[:fast_even] + (sign * quad[:slow_odd])
-      l2 = quad[:fast_odd] - (sign * quad[:slow_even])
-      (l1**2) + (l2**2)
-    end
 
     # kernel correlated against every frame independently, zero-padded so
     # the output keeps frames' own (H, W) shape. kernel is indexed by

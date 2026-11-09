@@ -50,4 +50,46 @@ class SpwfMotionEnergyTest < Test::Unit::TestCase
       assert_operator(max_opponent / max_preferred, :<, 1e-6)
     end
   end
+
+  sub_test_case "#stream" do
+    def motion_energy
+      build(spatial: Spwf::QuadraturePair.quadrature_pair_lambda_g(5, 0, 2, osc_axis: :y))
+    end
+
+    def video
+      Numo::DFloat.srand(0)
+      Numo::DFloat.new(30, 16, 16).rand(-1.0, 1.0)
+    end
+
+    def join(parts, key)
+      Numo::DFloat.vstack(parts.map { |part| part[key] })
+    end
+
+    data("uneven" => [1, 12, 17], "frame by frame" => [1] * 30)
+    test "any chunking gives exactly the whole-video #energy" do |chunk_sizes|
+      stream = motion_energy.stream
+      start = 0
+      parts = chunk_sizes.map do |size|
+        part = stream.push(video[start...(start + size), true, true])
+        start += size
+        part
+      end
+      whole = motion_energy.energy(video)
+      %i[preferred opposite opponent].each { |key| assert_equal(whole[key].to_a, join(parts, key).to_a) }
+    end
+
+    test "init: :first_frame gives ~0 energy for a static video from its first frame" do
+      frames = Numo::DFloat.zeros(30, 16, 16)
+      30.times { |t| frames[t, true, true] = video[0, true, true] }
+      result = motion_energy.stream(init: :first_frame).push(frames)
+      assert_operator(result[:preferred].max, :<, 1e-12)
+      assert_operator(motion_energy.energy(frames)[:preferred].max, :>, 1e-3)
+    end
+
+    test "raises when the frame size changes mid-stream" do
+      stream = motion_energy.stream
+      stream.push(Numo::DFloat.zeros(2, 16, 16))
+      assert_raise(ArgumentError) { stream.push(Numo::DFloat.zeros(2, 8, 8)) }
+    end
+  end
 end

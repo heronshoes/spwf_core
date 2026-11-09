@@ -29,11 +29,17 @@ module Spwf
 
     # Filters `signal` causally along its leading axis. signal may be a
     # plain 1D time series (shape (T,)) or a spatiotemporal volume (shape
-    # (T, ...), e.g. (T, H, W)) -- leaky_integrate advances only the
-    # leading axis via Numo's `false` (keep-axis) index, so the same code
-    # filters every trailing element (pixel) independently and in lockstep.
+    # (T, ...), e.g. (T, H, W)); every trailing element (pixel) is filtered
+    # independently and in lockstep. Starts from rest, as a fresh #stream does.
     def apply(signal)
-      tau * (cascade(signal, n + 1) - cascade(signal, n + 3))
+      stream.push(signal)
+    end
+
+    # A stateful run of this filter over a signal arriving in chunks; see
+    # Stream. The filter itself stays stateless, so one filter can serve any
+    # number of concurrent streams.
+    def stream(init: :zero)
+      Stream.new(self, init: init)
     end
 
     class << self
@@ -54,25 +60,64 @@ module Spwf
       end
     end
 
-    private
+    # The cascade state of one signal. Pushing a signal in chunks of any size
+    # gives exactly what #apply gives for the whole signal.
+    #
+    # init: :zero starts every stage at rest, matching #apply (a nonzero
+    # first sample then rings as a start-up transient). :first_frame starts
+    # in the steady state of the first sample held forever (each stage has
+    # unit DC gain, so every stage equals it), so a static scene gives ~0.
+    class Stream
+      INITS = %i[zero first_frame].freeze
 
-    def cascade(signal, stages)
-      y = signal
-      stages.times { y = leaky_integrate(y) }
-      y
-    end
+      def initialize(filter, init: :zero)
+        raise ArgumentError, "init must be one of #{INITS} (got #{init.inspect})" unless INITS.include?(init)
 
-    # One stage: y[i] = alpha*y[i-1] + (1-alpha)*x[i] along the leading
-    # (time) axis, alpha = exp(-dt/tau). Unit DC gain per stage, so a
-    # cascade's impulse response integrates (in continuous time) to 1.
-    def leaky_integrate(x)
-      y = Numo::DFloat.zeros(*x.shape)
-      prev = x[0, false] * 0.0
-      x.shape[0].times do |i|
-        prev = (@alpha * prev) + ((1 - @alpha) * x[i, false])
-        y[i, false] = prev
+        @filter = filter
+        @init = init
+        @alpha = Math.exp(-filter.dt / filter.tau)
+        @stages = nil
+        @sample_shape = nil
       end
-      y
+
+      # signal: shape (T, ...), the next T samples. Returns the same shape.
+      # Raises ArgumentError, leaving the state untouched, if the trailing
+      # shape differs from the earlier chunks'.
+      def push(signal)
+        check_sample_shape(signal.shape[1..])
+        out = Numo::DFloat.zeros(*signal.shape)
+        signal.shape[0].times { |i| out[i, false] = step(signal[i, false]) }
+        out
+      end
+
+      private
+
+      def check_sample_shape(shape)
+        @sample_shape ||= shape
+        return if shape == @sample_shape
+
+        raise ArgumentError, "sample shape changed mid-stream: #{@sample_shape} -> #{shape}"
+      end
+
+      # Advances the n+3 stages by one sample: stage[k] = alpha*stage[k] +
+      # (1-alpha)*input, each stage fed by the one before it. The output is
+      # tau*[g_(n+1) - g_(n+3)], and g_(n+1) is just the cascade's stage n+1.
+      def step(sample)
+        @stages ||= initial_stages(sample)
+        short = nil
+        input = sample
+        @stages.each_index do |k|
+          input = (@alpha * @stages[k]) + ((1 - @alpha) * input)
+          @stages[k] = input
+          short = input if k == @filter.n
+        end
+        @filter.tau * (short - input)
+      end
+
+      def initial_stages(sample)
+        rest = @init == :zero ? sample * 0.0 : sample
+        Array.new(@filter.n + 3, rest)
+      end
     end
   end
 end

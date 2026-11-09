@@ -27,7 +27,15 @@ slow = Spwf::GammaCascadeFilter.new(n: 5, tau: 5.0, dt: 1.0)
 energy = Spwf::MotionEnergy.new(spatial: spatial, fast: fast, slow: slow)
 energy.energy(frames) # frames: Numo::DFloat (T, H, W)
 # => { preferred:, opposite:, opponent: } いずれも (T, H, W)
+
+# 動画を分割して流すときは、時間フィルタの状態を持ち越す
+stream = energy.stream
+chunks.each { |chunk| stream.push(chunk) } # 各chunkは (T, H, W)、戻り値はenergyと同じHash
 ```
+
+`stream`はどの長さに分割しても`energy`に一括で渡した結果と完全に一致する。`stream(init: :first_frame)`は
+最初のフレームが以前から続いていたものとして始めるので、静止した背景で開始直後の過渡応答が出ない
+（既定の`init: :zero`は`energy`と同じく静止状態から始める）。
 
 ## 公開API
 
