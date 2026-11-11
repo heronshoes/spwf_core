@@ -37,6 +37,39 @@ chunks.each { |chunk| stream.push(chunk) } # 各chunkは (T, H, W)、戻り値�
 最初のフレームが以前から続いていたものとして始めるので、静止した背景で開始直後の過渡応答が出ない
 （既定の`init: :zero`は`energy`と同じく静止状態から始める）。
 
+### Torch（GPU）版のmotion energy
+
+`Spwf::TorchMotionEnergy`は、直交ペアの集合をまとめて多重解像度の1レベルに当て、τごとのmotion energyを出す
+（`require "spwf/torch"`）。各ペアの値は`Spwf::MotionEnergy`の`opponent`（= preferred − opposite）と
+preferred + oppositeに一致する（float32の丸めの範囲で）。
+
+```ruby
+require "spwf/torch"
+
+bank = Spwf::TorchMotionEnergy.new(pairs, level: 3, taus: [0.5, 2.0], normalize: true,
+                                   decimate: true, device: "cuda")
+stream = bank.stream(init: :first_frame)
+stream.push(frames, batch: 10) do |tau, range, opponent, sum|
+  # opponent, sum: (range.size, ペア数, h, w) のfloat32テンソル（frames[range]の分）
+end
+stream.push(frames) # => { tau => { opponent: (T, P, h, w), sum: (T, P, h, w) } }
+```
+
+- `frames`は`(T, H, W)`の`Torch::Tensor`か`Numo::NArray`。塊（`push`の単位）・`batch`の大きさによらず結果は同じ。
+- `decimate: true`はピラミッド（レベルjで`h, w = ceil(H / 2^(j-1)), …`）、`false`はà trous（全画面のまま、
+  `Mogmra`のレベルjを枠の外0で計算したもの）。ピラミッドは、境界から離れた所で、à trousの値を2^(j-1)ごとに標本化したものに一致する。
+- 低域は`F_0_0`（DCの利得2）。`normalize: true`は各ペアを、そのレベルの実効核（全画面での核）のノルム
+  （`Spwf::Levels.norm`）で割る。白色雑音への応答がペアの間でそろい、低域の利得の約束にもよらなくなる。
+- 出力の添字の全画面での位置は`bank.position(index)`（`Spwf::Levels.position`）。
+- `yield`で渡したテンソルはライブラリー側で書き換えないので、そのまま保持してよい（保持した分のGPUメモリは残る）。
+  既定（`collect_garbage: true`）では、τと`batch`ごとにマイナーGCを走らせて一時テンソルを解放する
+  （torch-rbはRubyのGCでしかテンソルを解放しない）。
+- メモリは`batch × ペア数 × h × w`に比例する。1920×1080のà trousでは`batch: 1`（〜2）にすること。
+  GPUのメモリを超えると極端に遅くなる（RTX 3060、レベル3で`batch: 5`は約60倍遅い）。
+
+速さ（RTX 3060、1920×1080の10フレーム、48ペア、レベル3のτ 0.5・2とレベル4のτ 0.5、正規化つき、
+フレームはGPU上、`scripts/torch_motion_energy_bench.rb`）: ピラミッド約0.05〜0.09秒、à trous（`batch: 1`）約1.0秒。
+
 ## 公開API
 
 `require "spwf/core"`（依存はNumo系のみ）:
@@ -51,10 +84,11 @@ chunks.each { |chunk| stream.push(chunk) } # 各chunkは (T, H, W)、戻り値�
 | `Spwf::Mogmra` | シフト不変の多重解像度分解（`M_r`専用） |
 | `Spwf::GammaCascadeFilter` | ガンマ差分の時間フィルタ（再帰実装） |
 | `Spwf::MotionEnergy` | 方向対向エネルギー |
+| `Spwf::Levels` | 多重解像度のレベルjの実効核・そのノルム・出力の位置 |
 | `Spwf::Validate`, `Spwf::Error` | 引数検査、例外の基底 |
 
 `require "spwf/torch"`（利用側のGemfileに`torch-rb`が必要）:
-上記に加えて`Spwf::PyramidCascade`、`Spwf::GroupedConv`、`Spwf.depthwise_conv_weight`。
+上記に加えて`Spwf::TorchMotionEnergy`、`Spwf::PyramidCascade`、`Spwf::GroupedConv`、`Spwf.depthwise_conv_weight`。
 
 軸の規約: フィルタのテンソルは軸0が`nu`(x)、軸1が`lambda`(y)。動画フレームは`[t, y, x]`で索引する。
 
