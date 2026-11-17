@@ -53,9 +53,19 @@ stream.push(frames, batch: 10) do |tau, range, opponent, sum|
   # opponent, sum: (range.size, ペア数, h, w) のfloat32テンソル（frames[range]の分）
 end
 stream.push(frames) # => { tau => { opponent: (T, P, h, w), sum: (T, P, h, w) } }
+
+# 複数レベルで同じ動画を処理するときは、細かいレベルの低域を粗いレベルに渡せる
+reduced = bank3.reduce(frames)                    # レベル3まで低域を通したフレーム
+stream3.push(reduced, from_level: 3) { ... }
+stream4.push(reduced, from_level: 3) { ... }      # 残りの1段だけ
 ```
 
-- `frames`は`(T, H, W)`の`Torch::Tensor`か`Numo::NArray`。塊（`push`の単位）・`batch`の大きさによらず結果は同じ。
+- `frames`は`(T, H, W)`の`Torch::Tensor`か`Numo::NArray`。塊（`push`の単位）・`batch`の大きさによらず、結果はfloat32の丸めの範囲で同じ
+  （時間フィルタは最大16フレームのブロックごとに1回の行列積なので、ブロックの切れ目で丸めが変わり、ビット同一ではない。
+  どの切り方でもfloat64の値との相対差は約1e-5以内）。
+- `from_level: k`は、`frames`がレベルkのバンク（同じ`n`・`decimate`）の`reduce`の出力であることを示し、残りの低域だけを通す。
+  全画面から通した場合とビット同一。`Numo`のフレームを複数のバンクに渡すと、バンクごとにGPUへ転送するので、
+  `Torch::Tensor`にしてから渡すか、`from_level:`で共有すること。
 - `decimate: true`はピラミッド（レベルjで`h, w = ceil(H / 2^(j-1)), …`）、`false`はà trous（全画面のまま、
   `Mogmra`のレベルjを枠の外0で計算したもの）。ピラミッドは、境界から離れた所で、à trousの値を2^(j-1)ごとに標本化したものに一致する。
 - 低域は`F_0_0`（DCの利得2）。`normalize: true`は各ペアを、そのレベルの実効核（全画面での核）のノルム
@@ -63,12 +73,14 @@ stream.push(frames) # => { tau => { opponent: (T, P, h, w), sum: (T, P, h, w) } 
 - 出力の添字の全画面での位置は`bank.position(index)`（`Spwf::Levels.position`）。
 - `yield`で渡したテンソルはライブラリー側で書き換えないので、そのまま保持してよい（保持した分のGPUメモリは残る）。
   既定（`collect_garbage: true`）では、τと`batch`ごとにマイナーGCを走らせて一時テンソルを解放する
-  （torch-rbはRubyのGCでしかテンソルを解放しない）。
+  （torch-rbはRubyのGCでしかテンソルを解放しない）。整数kなら（`batch`, τ）のk回に1回、`false`なら走らせない。
+- ペアの重み付き和が欲しいときは、`(sum * w).sum(1)`を重みごとに繰り返すより、重みを`(K, P)`にまとめて
+  `w.matmul(sum.flatten(2))`（`(B, K, h × w)`）とする方が速い（レベル3・2フレームで、5本分が約3.3 ms → 0.30 ms）。
 - メモリは`batch × ペア数 × h × w`に比例する。1920×1080のà trousでは`batch: 1`（〜2）にすること。
   GPUのメモリを超えると極端に遅くなる（RTX 3060、レベル3で`batch: 5`は約60倍遅い）。
 
 速さ（RTX 3060、1920×1080の10フレーム、48ペア、レベル3のτ 0.5・2とレベル4のτ 0.5、正規化つき、
-フレームはGPU上、`scripts/torch_motion_energy_bench.rb`）: ピラミッド約0.05〜0.09秒、à trous（`batch: 1`）約1.0秒。
+フレームはGPU上、`scripts/torch_motion_energy_bench.rb`）: ピラミッド（`batch: 2`）約0.06〜0.07秒、à trous（`batch: 1`）約1.0秒。
 
 ## 公開API
 

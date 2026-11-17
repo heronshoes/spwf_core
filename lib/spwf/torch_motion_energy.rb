@@ -18,6 +18,13 @@ module Spwf
   #   end
   #   stream.push(frames) # => { tau => { opponent: (T, P, h, w), sum: (T, P, h, w) } }
   #
+  # Several levels over one video can share the low-passes: push a coarser
+  # bank the frames a finer one reduced (from_level:).
+  #
+  #   reduced = bank3.reduce(frames)
+  #   stream3.push(reduced, from_level: 3) { ... }
+  #   stream4.push(reduced, from_level: 3) { ... }
+  #
   # Per pair (p, q), as Spwf::MotionEnergy::Stream does: fe, fo are the
   # fast temporal responses of p and q, se, so the slow ones, and
   #   opponent = preferred - opposite = 4 (fe so - fo se)
@@ -34,7 +41,9 @@ module Spwf
   # state is (stages x one image) per tau, not one per pair channel. The
   # fast (n = fast_n) and slow (n = slow_n) GammaCascadeFilters of a tau
   # share their leaky-integrator stages, so one cascade of
-  # max(fast_n, slow_n) + 3 stages serves both.
+  # max(fast_n, slow_n) + 3 stages serves both. The cascade is linear in
+  # its state and input, so a block of frames is one matrix product for
+  # every tau at once (Temporal), not a kernel per stage, frame and tau.
   #
   # decimate: true is the pyramid (h, w = ceil(H / 2^(j-1)), ...), false the
   # a trous decomposition at full resolution (Spwf::Mogmra's level j, with
@@ -55,7 +64,8 @@ module Spwf
     # collect_garbage: true runs a minor GC after every batch and tau:
     # torch-rb frees a tensor's memory only when Ruby's GC finalizes it,
     # which a long video otherwise outruns (an a trous level-3 frame makes
-    # GBs of temporaries).
+    # GBs of temporaries). An Integer k runs it after every k-th (batch,
+    # tau) instead, false never.
     def initialize(pairs, taus:, level: 1, normalize: false, decimate: true, device: "cpu",
                    fast_n: 3, slow_n: 5, dt: 1.0, collect_garbage: true)
       validate_pairs!(pairs)
@@ -65,7 +75,7 @@ module Spwf
       @level = level
       @decimate = decimate
       @device = device
-      @collect_garbage = collect_garbage
+      @collect_garbage = garbage_interval(collect_garbage)
       configure_temporal(taus, fast_n, slow_n, dt)
       build_weights(normalize)
     end
@@ -87,8 +97,14 @@ module Spwf
     # frames: (T, H, W) Torch::Tensor or Numo::NArray. Returns the (T, h, w)
     # float32 tensor on device that the pairs are applied to: the j-1
     # low-passes (F_0_0, gain 2 each), decimated or not.
-    def reduce(frames)
-      Torch.no_grad { low_pass(to_tensor(frames)) }
+    #
+    # from_level: frames are already at that level (what #reduce of a bank
+    # at from_level, with the same n and decimate, returned), so only the
+    # remaining level - from_level low-passes run. The result is the same
+    # as reducing the full-resolution frames.
+    def reduce(frames, from_level: 1)
+      check_from_level!(from_level)
+      Torch.no_grad { low_pass(to_tensor(frames), from_level) }
     end
 
     # frames as a float32 (T, H, W) tensor on device.
@@ -107,11 +123,27 @@ module Spwf
     # already 2 (fe^2 + fo^2 + se^2 + so^2) and fe so - fo se is twice the
     # unscaled one. A norm reads the responses once, where squaring them in
     # place and then summing would pass over them three times.
-    def energy(fast, slow)
-      parts = pair_responses(fast, slow)
+    #
+    # 2 fe so - 2 fo se starts from a zero scalar broadcast, so the factor 2
+    # costs no pass of its own (the same values as (fe so - fo se) * 2:
+    # scaling by 2 is exact).
+    def energy(fast, slow) = energy_of(Torch.cat([fast, slow]))
+
+    # #energy of the (fast, slow) outputs stacked: (2B, h, w).
+    def energy_of(stacked)
+      parts = pair_responses(stacked)
       fe, fo, se, so = [[0, 0], [0, 1], [1, 0], [1, 1]].map { |time, space| parts[time, 0.., space] }
-      opponent = (fe * so).addcmul!(fo, se, value: -1).mul!(2)
+      opponent = Torch.addcmul(zero, fe, so, value: 2).addcmul!(fo, se, value: -2)
       [opponent, parts.norm(2, [0, 2]).square!]
+    end
+
+    # The cascades of every tau, one block of frames at a time; see
+    # Stream#temporal.
+    def temporal_matrix(size)
+      @temporal_matrices ||= {}
+      @temporal_matrices[size] ||= Temporal.matrix(self, size).then do |matrix|
+        Torch.from_numo(Numo::SFloat.cast(matrix)).to(device).clone
+      end
     end
 
     # The temporal state of one video. Pushing frames in chunks (and
@@ -124,12 +156,12 @@ module Spwf
         Validate.one_of!(init, INITS, name: "init")
         @bank = bank
         @init = init
-        @alphas = bank.taus.map { |tau| Math.exp(-bank.dt / tau) }
-        @stages = nil
+        @state = nil
         @shape = nil
       end
 
-      # frames: (T, H, W), the next T frames (Torch::Tensor or Numo).
+      # frames: (T, H, W), the next T frames (Torch::Tensor or Numo), or
+      # with from_level: k, the frames a bank at level k reduced (#reduce).
       # batch: how many frames go through the pairs at once (default: all T);
       # memory grows with batch * P * h * w.
       #
@@ -137,21 +169,21 @@ module Spwf
       # tau, range indexing frames, opponent and sum (range.size, P, h, w)
       # float32 tensors on the device, and returns nil. Without, returns
       # { tau => { opponent:, sum: } }, each (T, P, h, w).
-      def push(frames, batch: nil, &block)
-        return collect(frames, batch) unless block
+      def push(frames, batch: nil, from_level: 1, &block)
+        return collect(frames, batch, from_level) unless block
 
         x = @bank.to_tensor(frames)
         batches(x.shape[0], batch).each do |range|
-          push_batch(x[range]) { |tau, opponent, sum| yield tau, range, opponent, sum }
+          push_batch(x[range], from_level) { |tau, opponent, sum| yield tau, range, opponent, sum }
         end
         nil
       end
 
       private
 
-      def collect(frames, batch)
+      def collect(frames, batch, from_level)
         collected = Hash.new { |hash, tau| hash[tau] = [[], []] }
-        push(frames, batch: batch) do |tau, _range, opponent, sum|
+        push(frames, batch: batch, from_level: from_level) do |tau, _range, opponent, sum|
           collected[tau][0] << opponent
           collected[tau][1] << sum
         end
@@ -165,45 +197,54 @@ module Spwf
         (0...count).step(batch).map { |start| start...[start + batch, count].min }
       end
 
-      def push_batch(frames)
+      def push_batch(frames, from_level)
         Torch.no_grad do
-          reduced = @bank.reduce(frames)
+          reduced = @bank.reduce(frames, from_level: from_level)
           check_shape(reduced.shape[1..])
-          @stages ||= initial_stages(reduced[0])
+          @state ||= initial_state(reduced[0])
+          outputs = temporal(reduced)
           @bank.taus.each_with_index do |tau, i|
-            yield tau, *@bank.energy(*temporal(reduced, i, tau))
+            yield tau, *@bank.energy_of(outputs[i].flatten(0, 1))
             release_temporaries
           end
         end
       end
 
-      # Both filters of tau i over the frames: [fast, slow], each (B, h, w).
-      def temporal(reduced, index, tau)
-        outputs = Array.new(reduced.shape[0]) { |t| step(reduced[t], index, tau) }
-        outputs.transpose.map { |frames| Torch.stack(frames) }
-      end
-
-      # GammaCascadeFilter::Stream#step for both filters at once: stage[k] <-
-      # alpha stage[k] + (1 - alpha) input, each stage fed by the one before;
-      # filter n's output is tau (stage[n] - stage[n + 2]) (0-based).
-      def step(frame, index, tau)
-        stages = @stages[index]
-        gain = 1 - @alphas[index]
-        stages.reduce(frame) { |input, stage| stage.lerp!(input, gain) }
-        [@bank.fast_n, @bank.slow_n].map { |order| (stages[order] - stages[order + 2]) * tau }
-      end
-
-      # The temporaries of a batch are young objects, so a minor GC frees
-      # them (a full GC.start costs ~20 ms in a large process, per tau and
-      # batch).
-      def release_temporaries
-        GC.start(full_mark: false, immediate_sweep: true) if @bank.collect_garbage
-      end
-
-      def initial_stages(frame)
-        @alphas.map do
-          Array.new(@bank.num_stages) { @init == :zero ? Torch.zeros_like(frame) : frame.clone }
+      # Both filters of every tau over the frames: (taus, fast/slow, B, h, w).
+      # Each block of up to Temporal::BLOCK frames is one product of the
+      # block's matrix (Temporal.matrix) with the state and the frames.
+      def temporal(reduced)
+        count = reduced.shape[0]
+        blocks = (0...count).step(Temporal::BLOCK).map do |start|
+          temporal_block(reduced[start...[start + Temporal::BLOCK, count].min])
         end
+        blocks.size == 1 ? blocks.first : Torch.cat(blocks, 2)
+      end
+
+      def temporal_block(frames)
+        size, *shape = frames.shape
+        rows = @bank.taus.size * 2 * size
+        product = @bank.temporal_matrix(size).mm(Torch.cat([@state, frames.flatten(1)]))
+        @state = product[rows..]
+        product[0...rows].view(@bank.taus.size, 2, size, *shape)
+      end
+
+      # A minor GC after every collect_garbage-th (batch, tau): the
+      # temporaries of a batch are young objects, so a minor GC frees them
+      # (a full GC.start costs ~20 ms in a large process).
+      def release_temporaries
+        interval = @bank.collect_garbage
+        return unless interval
+
+        @released = (@released || 0) + 1
+        GC.start(full_mark: false, immediate_sweep: true) if (@released % interval).zero?
+      end
+
+      # (taus * stages, h * w): every stage of every tau's cascade.
+      def initial_state(frame)
+        rows = @bank.taus.size * @bank.num_stages
+        flat = frame.flatten.unsqueeze(0)
+        @init == :zero ? Torch.zeros(rows, flat.shape[1], device: frame.device) : flat.expand(rows, -1).clone
       end
 
       def check_shape(shape)
@@ -211,6 +252,74 @@ module Spwf
         return if shape == @shape
 
         raise ArgumentError, "frame shape changed mid-stream: #{@shape} -> #{shape}"
+      end
+    end
+
+    # The cascades of a stream as one linear map per block of frames.
+    #
+    # One step of a tau's cascade (GammaCascadeFilter::Stream#step for both
+    # filters: stage[k] <- alpha stage[k] + (1 - alpha) stage[k - 1]', with
+    # stage[-1]' the frame) is s' = A s + c x, A = alpha L, c = (1 - alpha) L
+    # e_0, L = (I - (1 - alpha) S)^-1 for the shift S. Filter n's output is
+    # tau (s'[n] - s'[n + 2]) (0-based). Unrolled over a block of B frames,
+    # the outputs and the final state are a matrix times the stacked
+    # [initial state of every tau; frames].
+    module Temporal
+      # Frames per product: the matrix grows as B^2, and the state is read
+      # and written once per block.
+      BLOCK = 16
+
+      module_function
+
+      # Rows: per tau, fast outputs (B), slow outputs (B); then per tau the
+      # final stages. Columns: per tau the stages, then the B frames.
+      def matrix(bank, size)
+        blocks = bank.taus.each_index.map { |index| unrolled(bank, index, size) }
+        Numo::DFloat.vstack(blocks.flat_map { |outputs, _| outputs.transpose.flatten(1) } + blocks.map(&:last))
+      end
+
+      # Tau index over the block: [[fast row, slow row] per frame, final
+      # stages], as rows over the columns of #matrix.
+      def unrolled(bank, index, size)
+        tau = bank.taus[index]
+        step, input = cascade(bank, tau)
+        state = initial(bank, index, size)
+        first = state.shape[1] - size
+        outputs = Array.new(size) do |t|
+          state = advance(step, input, state, first + t)
+          filter_outputs(bank, state, tau)
+        end
+        [outputs, state]
+      end
+
+      # One step, s' = A s + c x, with x the frame in column `column`.
+      def advance(step, input, state, column)
+        step.dot(state).tap { |advanced| advanced[true, column] += input }
+      end
+
+      # The fast and slow outputs, tau (s[n] - s[n + 2]), each a 1-row matrix.
+      def filter_outputs(bank, state, tau)
+        [bank.fast_n, bank.slow_n].map do |order|
+          (state[order..order, true] - state[(order + 2)..(order + 2), true]) * tau
+        end
+      end
+
+      # Tau index's stages before the block: its own columns, as identity.
+      def initial(bank, index, size)
+        stages = bank.num_stages
+        state = Numo::DFloat.zeros(stages, (bank.taus.size * stages) + size)
+        state[true, (index * stages)...((index + 1) * stages)] = Numo::DFloat.eye(stages)
+        state
+      end
+
+      # [A, c] of one step of tau's cascade: s' = A s + c x.
+      def cascade(bank, tau)
+        alpha = Math.exp(-bank.dt / tau)
+        stages = bank.num_stages
+        gain = 1 - alpha
+        lower = Numo::DFloat.zeros(stages, stages)
+        stages.times { |k| (0..k).each { |j| lower[k, j] = gain**(k - j) } }
+        [lower * alpha, lower[true, 0] * gain]
       end
     end
 
@@ -239,16 +348,35 @@ module Spwf
 
     def positive_integer?(value) = value.is_a?(Integer) && value.positive?
 
+    # collect_garbage as the interval between GCs, or false.
+    def garbage_interval(value)
+      return 1 if value == true
+      return false if value == false
+      return value if positive_integer?(value)
+
+      raise ArgumentError, "collect_garbage must be true, false or a positive Integer (got #{value.inspect})"
+    end
+
+    def check_from_level!(from_level)
+      Levels.check_level!(from_level)
+      return if from_level <= level
+
+      raise ArgumentError, "from_level must not exceed the bank's level #{level} (got #{from_level})"
+    end
+
+    # A zero scalar on device, broadcast as the start of a sum.
+    def zero = @zero ||= Torch.zeros([], device: device)
+
     def build_weights(normalize)
       @low_weight = weight([Levels.low_filter(n)])
       @pair_weight = weight(pair_tensors(normalize))
     end
 
-    # The fast and slow outputs through every p and q:
+    # The fast and slow outputs (stacked, (2B, h, w)) through every p and q:
     # (fast/slow, frame, p/q, pair, y, x), a view of one conv2d output.
-    def pair_responses(fast, slow)
-      out = correlate(Torch.cat([fast, slow]).unsqueeze(1), @pair_weight, decimate ? 1 : 2**(level - 1))
-      out.view(2, fast.shape[0], 2, num_pairs, *out.shape[2..])
+    def pair_responses(stacked)
+      out = correlate(stacked.unsqueeze(1), @pair_weight, decimate ? 1 : 2**(level - 1))
+      out.view(2, stacked.shape[0] / 2, 2, num_pairs, *out.shape[2..])
     end
 
     # The p tensors of every pair, then the q tensors, times sqrt(2) (see
@@ -272,10 +400,10 @@ module Spwf
       Torch.from_numo(Numo::SFloat.cast(frames)).clone
     end
 
-    # (T, H, W) -> (T, h, w): the j-1 low-passes.
-    def low_pass(frames)
+    # (T, H, W) at from_level -> (T, h, w): the remaining low-passes.
+    def low_pass(frames, from_level)
       x = frames.unsqueeze(1)
-      (level - 1).times do |stage|
+      ((from_level - 1)...(level - 1)).each do |stage|
         x = decimate ? correlate(x, @low_weight, 1, stride: 2) : correlate(x, @low_weight, 2**stage)
       end
       x.squeeze(1)

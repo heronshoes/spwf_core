@@ -60,6 +60,10 @@ class TorchMotionEnergyTest < Test::Unit::TestCase
 
   sub_test_case "#push" do
     data("pyramid" => true, "a trous" => false)
+    # Up to float32 rounding, not bit for bit: a block of frames is one
+    # matrix product (Temporal), so the block sizes set the rounding. Each
+    # is within 1e-5 of the float64 result, which is closer than the
+    # stage-by-stage recurrence came (1.4e-5).
     test "chunk and batch sizes do not change the result" do |decimate|
       video = frames
       bank = Spwf::TorchMotionEnergy.new(pairs, level: 3, taus: [1.0], decimate: decimate)
@@ -68,7 +72,7 @@ class TorchMotionEnergyTest < Test::Unit::TestCase
       parts = [0...1, 1...8, 8...17].map { |chunk| stream.push(video[chunk, true, true].dup, batch: 3)[1.0] }
       %i[opponent sum].each do |key|
         pieces = Numo::DFloat.concatenate(parts.map { |part| numo(part[key]) })
-        assert_operator(relative(pieces, numo(whole[key])), :<, 1e-6, key.to_s)
+        assert_operator(relative(pieces, numo(whole[key])), :<, 2e-5, key.to_s)
       end
     end
 
@@ -91,6 +95,41 @@ class TorchMotionEnergyTest < Test::Unit::TestCase
       from_numo = bank.stream.push(video)[1.0][:sum]
       from_torch = bank.stream.push(Torch.from_numo(video))[1.0][:sum]
       assert_equal(0.0, (from_numo - from_torch).abs.max.item)
+    end
+
+    data("pyramid" => true, "a trous" => false)
+    test "from_level: a finer bank's reduced frames give the same result as the full ones" do |decimate|
+      video = frames(6, 48, 52)
+      fine = Spwf::TorchMotionEnergy.new(pairs, level: 2, taus: [1.0], decimate: decimate)
+      coarse = Spwf::TorchMotionEnergy.new(pairs, level: 3, taus: [1.0], decimate: decimate)
+      reduced = fine.reduce(video)
+      assert_equal(0.0, (coarse.reduce(reduced, from_level: 2) - coarse.reduce(video)).abs.max.item)
+      full = coarse.stream.push(video)[1.0]
+      shared = coarse.stream.push(reduced, from_level: 2)[1.0]
+      assert_equal(0.0, (shared[:sum] - full[:sum]).abs.max.item)
+      same = coarse.stream.push(coarse.reduce(video), from_level: 3)[1.0]
+      assert_equal(0.0, (same[:opponent] - full[:opponent]).abs.max.item)
+    end
+
+    test "from_level: above the bank's level raises ArgumentError" do
+      bank = Spwf::TorchMotionEnergy.new(pairs, level: 2, taus: [1.0])
+      assert_raise(ArgumentError) { bank.reduce(frames(2, 16, 16), from_level: 3) }
+      assert_raise(ArgumentError) { bank.stream.push(frames(2, 16, 16), from_level: 0) }
+    end
+
+    test "collect_garbage: k runs a minor GC after every k-th batch and tau" do
+      video = frames(6, 16, 16)
+      { true => 6, false => 0, 4 => 1 }.each do |setting, expected|
+        bank = Spwf::TorchMotionEnergy.new(pairs, taus: [0.5, 1.0], collect_garbage: setting)
+        stream = bank.stream
+        # GC.disable stops the automatic runs; an explicit GC.start still runs.
+        was_disabled = GC.disable
+        before = GC.count
+        stream.push(video, batch: 2) { nil }
+        assert_equal(expected, GC.count - before, setting.inspect)
+      ensure
+        GC.enable unless was_disabled
+      end
     end
 
     test "raises ArgumentError when the frame shape changes mid-stream" do
@@ -181,6 +220,7 @@ class TorchMotionEnergyTest < Test::Unit::TestCase
       assert_raise(ArgumentError) { Spwf::TorchMotionEnergy.new(pairs, taus: [0.0]) }
       assert_raise(ArgumentError) { Spwf::TorchMotionEnergy.new(pairs, taus: [1.0], level: 0) }
       assert_raise(ArgumentError) { Spwf::TorchMotionEnergy.new(pairs, taus: [1.0]).stream(init: :last) }
+      assert_raise(ArgumentError) { Spwf::TorchMotionEnergy.new(pairs, taus: [1.0], collect_garbage: 0) }
     end
   end
 end
