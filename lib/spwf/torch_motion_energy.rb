@@ -409,7 +409,7 @@ module Spwf
 
     def from_numo(frames)
       # Torch.from_numo's result borrows the Numo buffer; clone so nothing
-      # downstream depends on it staying alive (failure_log B11).
+      # downstream depends on it staying alive.
       Torch.from_numo(Numo::SFloat.cast(frames)).clone
     end
 

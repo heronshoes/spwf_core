@@ -2,8 +2,7 @@
 
 require "test_helper"
 
-# Generalizes context/motion_energy_detailed.md section 6's drifting-grating
-# validation (the model's response is far larger for motion in the
+# Generalizes the 1D drifting-grating validation (the model's response is far larger for motion in the
 # preferred direction than in reverse) to a 2D (x, y, t) image sequence.
 class SpwfMotionEnergyDirectionSelectivityTest < Test::Unit::TestCase
   test "energy is strongly direction-selective for a grating drifting along the channel's own axis" do

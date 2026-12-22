@@ -11,7 +11,7 @@ module Spwf
   # quadrature pair (fast/slow Spwf::GammaCascadeFilter), combined as:
   #   L1 = G_even*T_fast + G_odd*T_slow,  L2 = G_odd*T_fast - G_even*T_slow
   # for the preferred direction, and with the odd-term sign flipped for the
-  # opposite direction (context/motion_energy_detailed.md section 1).
+  # opposite direction.
   class MotionEnergy
     attr_reader :spatial, :fast, :slow
 
@@ -68,7 +68,7 @@ module Spwf
 
       # sign: 1 for the preferred direction (L1 = fast_even + slow_odd,
       # L2 = fast_odd - slow_even), -1 for the opposite direction (the
-      # odd-term sign flipped, context/motion_energy_detailed.md section 1).
+      # odd-term sign flipped).
       def direction_energy(quad, sign:)
         l1 = quad[:fast_even] + (sign * quad[:slow_odd])
         l2 = quad[:fast_odd] - (sign * quad[:slow_even])

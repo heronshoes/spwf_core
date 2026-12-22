@@ -1,0 +1,47 @@
+AllCops:
+  TargetRubyVersion: 3.2
+  NewCops: enable
+  SuggestExtensions: false
+
+Style/StringLiterals:
+  EnforcedStyle: double_quotes
+
+Style/StringLiteralsInInterpolation:
+  EnforcedStyle: double_quotes
+
+# Single-letter math notation, following the formulas in Arai & Arai 2009.
+Naming/MethodParameterName:
+  AllowedNames: [n, k, l, r, nu, mu, w1, w2, x, p, q, fx, fy, xx, yy, tx, ty, dt, a, b, c, t, dx, j]
+
+Metrics/BlockLength:
+  Exclude:
+    - "**/*.gemspec"
+    - "test/**/*"
+
+# Numo::NArray has no elementwise negative?/positive? (unlike Integer/Float),
+# so x < 0 / x > 0 on a Numo array cannot be rewritten as the predicate form.
+Style/NumericPredicate:
+  Exclude:
+    - "lib/spwf/quadrature_pair.rb"
+    - "test/**/*"
+
+# One keyword per independently meaningful setting (the fields of the value
+# object QuadraturePair, the constructor knobs of the two Torch classes).
+Metrics/ParameterLists:
+  Exclude:
+    - "lib/spwf/quadrature_pair.rb"
+    - "lib/spwf/pyramid_cascade.rb"
+    - "lib/spwf/torch_motion_energy.rb"
+    - "test/**/*"
+
+# FilterBank and QuadraturePair are many small helpers, so the line count
+# grows with the number of methods, not with their complexity.
+Metrics/ClassLength:
+  Exclude:
+    - "test/**/*"
+  Max: 220
+
+Metrics/ModuleLength:
+  Exclude:
+    - "test/**/*"
+  Max: 200

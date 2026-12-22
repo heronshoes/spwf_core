@@ -10,4 +10,8 @@ Rake::TestTask.new(:test) do |t|
   end
 end
 
-task default: :test
+require "rubocop/rake_task"
+
+RuboCop::RakeTask.new
+
+task default: %i[test rubocop]

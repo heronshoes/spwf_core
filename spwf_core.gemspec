@@ -12,14 +12,13 @@ Gem::Specification.new do |spec|
   spec.description = "Closed-form Simple Pinwheel Framelet filter banks (Arai & Arai 2009), " \
                      "their quadrature pairs, the MOGMRA decomposition, and the Adelson & Bergen " \
                      "(1985) motion-energy model. Torch-based cascades are an optional extra."
-  spec.homepage = "https://github.com/heronshoes/spwf_rb"
+  spec.homepage = "https://github.com/heronshoes/spwf_core"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.2.0"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  # A glob rather than `git ls-files`: this directory is meant to be able to
-  # become its own repository, and a `path:` consumer should not need git.
-  spec.files = Dir.chdir(__dir__) { Dir["lib/**/*.rb"] + %w[LICENSE.txt README.md] }
+  # A glob rather than `git ls-files`: a `path:` consumer should not need git.
+  spec.files = Dir.chdir(__dir__) { Dir["lib/**/*.rb"] + %w[CHANGELOG.md LICENSE.txt README.md] }
   spec.require_paths = ["lib"]
 
   # Numo only. torch-rb is deliberately not declared: it needs a LibTorch

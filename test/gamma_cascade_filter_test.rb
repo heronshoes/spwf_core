@@ -29,8 +29,7 @@ class SpwfGammaCascadeFilterTest < Test::Unit::TestCase
       assert_equal(0.0, G.analytic(3, 15.0, -1.0))
     end
 
-    test "matches tau*[g_(n+1) - g_(n+3)] at an arbitrary point (the defining identity, " \
-         "context/motion_energy_detailed.md section 5.1)" do
+    test "matches tau*[g_(n+1) - g_(n+3)] at an arbitrary point (the defining identity)" do
       # g_k(t) = t^(k-1) * exp(-t/tau) / (tau^k * (k-1)!) is the Erlang(k, tau)
       # density (a k-stage leaky-integrator cascade's continuous impulse
       # response, unit DC gain).
@@ -47,10 +46,8 @@ class SpwfGammaCascadeFilterTest < Test::Unit::TestCase
   sub_test_case "#apply" do
     data(FAST_AND_SLOW)
     test "the recursive impulse response matches .analytic within ~2% of its peak" do |n|
-      # Reproduces context/motion_energy_detailed.md section 5.2's own
-      # validation method: sample the recursive filter's response to a unit
-      # impulse over a window long enough (30*tau, the section's own
-      # figure) that truncation is negligible, then compare pointwise to
+      # Validation method: sample the recursive filter's response to a unit
+      # impulse over a window long enough (30*tau) that truncation is negligible, then compare pointwise to
       # the closed form, normalized by the response's own peak (a
       # pointwise *relative* error blows up near h_n's zero crossings even
       # when the absolute mismatch is tiny). At dt = tau/150 this repo's
@@ -156,7 +153,7 @@ class SpwfGammaCascadeFilterTest < Test::Unit::TestCase
     end
   end
 
-  sub_test_case "fast/slow quadrature (context/motion_energy_detailed.md section 2/7)" do
+  sub_test_case "fast/slow quadrature" do
     test "n=3 (fast) and n=5 (slow) are ~90 degrees out of phase near 8Hz at tau=20ms" do
       tau = 0.020
       dt = tau / 40.0

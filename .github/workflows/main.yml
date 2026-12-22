@@ -1,0 +1,65 @@
+name: Ruby
+
+on:
+  push:
+    branches:
+      - main
+
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # spwf_core must install and pass with no LibTorch.
+  numo:
+    runs-on: ubuntu-latest
+    name: Ruby ${{ matrix.ruby }} without Torch
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['4.0.6', '3.4.10', '3.3.12']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Run the default task
+        run: bundle exec rake
+
+  torch:
+    runs-on: ${{ matrix.os }}
+    name: With Torch (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            libtorch: cpu/libtorch-shared-with-deps-2.14.0%2Bcpu.zip
+          - os: macos-latest
+            libtorch: cpu/libtorch-macos-arm64-2.14.0.zip
+    env:
+      SPWF_WITH_TORCH: "1"
+      LIBTORCH_ZIP: ${{ matrix.libtorch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # LibTorch's version must match the one torch-rb's ext/torch/utils.h
+      # static_asserts on: raise it together with the Gemfile's torch-rb.
+      - name: Install LibTorch
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/libtorch.zip" "https://download.pytorch.org/libtorch/$LIBTORCH_ZIP"
+          unzip -q "$RUNNER_TEMP/libtorch.zip" -d "$RUNNER_TEMP"
+          echo "BUNDLE_BUILD__TORCH___RB=--with-torch-dir=$RUNNER_TEMP/libtorch" >> "$GITHUB_ENV"
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0.6'
+          bundler-cache: true
+      - name: Run the default task
+        run: bundle exec rake

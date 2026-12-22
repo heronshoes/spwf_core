@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
-# Test support (not a test file: no _test suffix). Loaded with require_relative,
-# because the root spwf_rb `rake test` resolves `require "test_helper"` to its
-# own test/test_helper.rb.
+# Test support (not a test file: no _test suffix), loaded with require_relative.
 #
 # Linear correlation of a [y, x] image with a Spwf::Levels.effective_kernel
 # ([kernel indexed [x, y], origin]), zeros outside the image.

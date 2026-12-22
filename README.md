@@ -1,14 +1,13 @@
 # spwf_core
 
 Simple Pinwheel Framelet (Arai & Arai 2009) のフィルタバンクと、Adelson & Bergen (1985) の
-motion energyモデルを、Numoだけで使うためのライブラリ。研究用コード（`spwf_rb`本体）から
-切り出した、外部プロジェクト向けの部分である。RubyGemsには公開していない。
+motion energyモデルを、Numoだけで使うためのライブラリ。RubyGemsには公開していない。
 
 ## 導入
 
 ```ruby
-# Gemfile（パスは利用側の配置に合わせる）
-gem "spwf_core", path: "../spwf_rb/core"
+# Gemfile（refは使うコミットに固定する）
+gem "spwf_core", git: "https://github.com/heronshoes/spwf_core.git", ref: "..."
 ```
 
 ## 使い方
@@ -112,4 +111,5 @@ SPWF_WITH_TORCH=1 bundle install                 # spwf/torchのテストも含�
 SPWF_WITH_TORCH=1 bundle exec rake
 ```
 
-`spwf_rb`本体の`rake test`もこのディレクトリのテストを実行する。
+`rake`はテストとRuboCopを実行する。`spwf/torch`のテストは`torch-rb`がbundleにあるときだけ走る
+（LibTorchの版は`torch-rb`の版に合わせる。0.26系は2.14.0）。
