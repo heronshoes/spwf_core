@@ -122,7 +122,8 @@ module Spwf
     # The weights carry sqrt(2) (#pair_tensors), so the sum of squares is
     # already 2 (fe^2 + fo^2 + se^2 + so^2) and fe so - fo se is twice the
     # unscaled one. A norm reads the responses once, where squaring them in
-    # place and then summing would pass over them three times.
+    # place and then summing would pass over them three times. That holds on
+    # the GPU only (see #sum_of_squares).
     #
     # 2 fe so - 2 fo se starts from a zero scalar broadcast, so the factor 2
     # costs no pass of its own (the same values as (fe so - fo se) * 2:
@@ -134,7 +135,7 @@ module Spwf
       parts = pair_responses(stacked)
       fe, fo, se, so = [[0, 0], [0, 1], [1, 0], [1, 1]].map { |time, space| parts[time, 0.., space] }
       opponent = Torch.addcmul(zero, fe, so, value: 2).addcmul!(fo, se, value: -2)
-      [opponent, parts.norm(2, [0, 2]).square!]
+      [opponent, sum_of_squares(parts, [fe, fo, se, so])]
     end
 
     # The cascades of every tau, one block of frames at a time; see
@@ -366,6 +367,18 @@ module Spwf
 
     # A zero scalar on device, broadcast as the start of a sum.
     def zero = @zero ||= Torch.zeros([], device: device)
+
+    # The sum of squares of the responses over fast/slow and p/q (parts' dims
+    # 0 and 2; responses are its four slices): (B, P, h, w). LibTorch's CPU
+    # norm over dims that are not contiguous is tens of times slower than
+    # adding the squares slice by slice, which on the GPU would be more
+    # passes over memory than one norm. The two agree to float32 rounding.
+    def sum_of_squares(parts, responses)
+      return parts.norm(2, [0, 2]).square! unless parts.device.type == "cpu"
+
+      first, *rest = responses
+      rest.reduce(Torch.addcmul(zero, first, first)) { |sum, response| sum.addcmul!(response, response) }
+    end
 
     def build_weights(normalize)
       @low_weight = weight([Levels.low_filter(n)])

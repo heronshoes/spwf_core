@@ -199,6 +199,18 @@ class TorchMotionEnergyTest < Test::Unit::TestCase
   end
 
   sub_test_case "devices" do
+    # The norm over dims that are not contiguous is tens of times slower on
+    # the CPU, with the same values: only the call itself tells them apart.
+    test "the sum of squares on the CPU does not take LibTorch's norm, and equals it" do
+      bank = Spwf::TorchMotionEnergy.new(pairs, taus: [1.0])
+      parts = bank.send(:pair_responses, bank.to_tensor(frames(4, 24, 28)))
+      expected = parts.norm(2, [0, 2]).square
+      parts.define_singleton_method(:norm) { |*| raise "norm called on the CPU" }
+      responses = [0, 1].product([0, 1]).map { |time, space| parts[time, 0.., space] }
+      sum = bank.send(:sum_of_squares, parts, responses)
+      assert_operator(relative(numo(sum), numo(expected)), :<, 1e-6)
+    end
+
     test "CUDA gives the CPU result up to float32 rounding" do
       omit("CUDA is not available") unless Torch::CUDA.available?
 
