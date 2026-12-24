@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 - `TorchMotionEnergy` on the CPU: `sum` adds the squares instead of calling LibTorch's norm (much faster; values agree
   to float32 rounding, other devices are unchanged).
 - Moved from `core/` of the `spwf_rb` repository to its own repository.
