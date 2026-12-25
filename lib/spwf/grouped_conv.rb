@@ -15,7 +15,7 @@ module Spwf
     private
 
     def as_weight(numo_array)
-      Torch.from_numo(numo_array).float.unsqueeze(1)
+      Torch.from_numo(numo_array).clone.float.unsqueeze(1)
     end
 
     # Weights are built once, on CPU, at construction (#as_weight); a

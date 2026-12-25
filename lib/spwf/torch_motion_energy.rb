@@ -59,7 +59,7 @@ module Spwf
   # Spwf::MotionEnergy: a grating drifting along +x gives opponent > 0 for
   # a pair oscillating along x.
   class TorchMotionEnergy
-    attr_reader :pairs, :level, :taus, :decimate, :device, :n, :fast_n, :slow_n, :dt, :collect_garbage
+    attr_reader :pairs, :level, :normalize, :taus, :decimate, :device, :n, :fast_n, :slow_n, :dt, :collect_garbage
 
     # collect_garbage: true runs a minor GC after every batch and tau:
     # torch-rb frees a tensor's memory only when Ruby's GC finalizes it,
@@ -68,7 +68,7 @@ module Spwf
     # tau) instead, false never.
     def initialize(pairs, taus:, level: 1, normalize: false, decimate: true, device: "cpu",
                    fast_n: 3, slow_n: 5, dt: 1.0, collect_garbage: true)
-      validate_pairs!(pairs)
+      QuadraturePair.check_set!(pairs)
       Levels.check_level!(level)
       @pairs = pairs
       @n = pairs.first.n
@@ -138,12 +138,52 @@ module Spwf
       [opponent, sum_of_squares(parts, [fe, fo, se, so])]
     end
 
+    # responses (B, h, w) correlated with filters, rows of pixels (C, N) as
+    # ChannelForms has them, at this level: (B, C, h, w).
+    def filter(responses, filters)
+      size = n + 1
+      correlate(responses.unsqueeze(1), filters.view(-1, 1, size, size), dilation)
+    end
+
+    # The pixels of responses (T, h, w) under the filters at places ([[t, y,
+    # x], ...]), zeros outside the frame: (places, N).
+    def patches(responses, places)
+      padded = pad(responses, dilation)
+      index = Torch.from_numo(patch_index(places, *padded.shape[1..])).clone.to(device)
+      padded.flatten.index_select(0, index).view(places.size, -1)
+    end
+
+    # (0...count) in ranges of batch (nil: one).
+    def self.batches(count, batch)
+      batch ||= count
+      raise ArgumentError, "batch must be a positive Integer (got #{batch.inspect})" unless batch.positive?
+
+      (0...count).step(batch).map { |start| start...[start + batch, count].min }
+    end
+
+    # Runs a minor GC every interval-th tick (false: never): the temporaries
+    # of a batch are young objects, so a minor GC frees them (a full GC.start
+    # costs ~20 ms in a large process).
+    class Collector
+      def initialize(interval)
+        @interval = interval
+        @ticks = 0
+      end
+
+      def tick
+        return unless @interval
+
+        @ticks += 1
+        GC.start(full_mark: false, immediate_sweep: true) if (@ticks % @interval).zero?
+      end
+    end
+
     # The cascades of every tau, one block of frames at a time; see
     # Stream#temporal.
     def temporal_matrix(size)
       @temporal_matrices ||= {}
       @temporal_matrices[size] ||= Temporal.matrix(self, size).then do |matrix|
-        Torch.from_numo(Numo::SFloat.cast(matrix)).to(device).clone
+        Torch.from_numo(Numo::SFloat.cast(matrix)).clone.to(device)
       end
     end
 
@@ -159,6 +199,7 @@ module Spwf
         @init = init
         @state = nil
         @shape = nil
+        @collector = Collector.new(bank.collect_garbage)
       end
 
       # frames: (T, H, W), the next T frames (Torch::Tensor or Numo), or
@@ -174,10 +215,18 @@ module Spwf
         return collect(frames, batch, from_level) unless block
 
         x = @bank.to_tensor(frames)
-        batches(x.shape[0], batch).each do |range|
+        TorchMotionEnergy.batches(x.shape[0], batch).each do |range|
           push_batch(x[range], from_level) { |tau, opponent, sum| yield tau, range, opponent, sum }
         end
         nil
+      end
+
+      # The temporal responses alone, without the pairs, of the next frames
+      # (as #push, in place of it): { tau => [fast, slow] }, each (T, h, w).
+      # TorchChannelSums takes them.
+      def responses(frames, from_level: 1)
+        outputs = Torch.no_grad { advance(frames, from_level) }
+        @bank.taus.each_with_index.to_h { |tau, i| [tau, [outputs[i, 0], outputs[i, 1]]] }
       end
 
       private
@@ -191,24 +240,22 @@ module Spwf
         collected.transform_values { |opponents, sums| { opponent: Torch.cat(opponents), sum: Torch.cat(sums) } }
       end
 
-      def batches(count, batch)
-        batch ||= count
-        raise ArgumentError, "batch must be a positive Integer (got #{batch.inspect})" unless batch.positive?
-
-        (0...count).step(batch).map { |start| start...[start + batch, count].min }
-      end
-
       def push_batch(frames, from_level)
         Torch.no_grad do
-          reduced = @bank.reduce(frames, from_level: from_level)
-          check_shape(reduced.shape[1..])
-          @state ||= initial_state(reduced[0])
-          outputs = temporal(reduced)
+          outputs = advance(frames, from_level)
           @bank.taus.each_with_index do |tau, i|
             yield tau, *@bank.energy_of(outputs[i].flatten(0, 1))
-            release_temporaries
+            @collector.tick
           end
         end
+      end
+
+      # The low-passes and the temporal filters over the next frames.
+      def advance(frames, from_level)
+        reduced = @bank.reduce(frames, from_level: from_level)
+        check_shape(reduced.shape[1..])
+        @state ||= initial_state(reduced[0])
+        temporal(reduced)
       end
 
       # Both filters of every tau over the frames: (taus, fast/slow, B, h, w).
@@ -228,17 +275,6 @@ module Spwf
         product = @bank.temporal_matrix(size).mm(Torch.cat([@state, frames.flatten(1)]))
         @state = product[rows..]
         product[0...rows].view(@bank.taus.size, 2, size, *shape)
-      end
-
-      # A minor GC after every collect_garbage-th (batch, tau): the
-      # temporaries of a batch are young objects, so a minor GC frees them
-      # (a full GC.start costs ~20 ms in a large process).
-      def release_temporaries
-        interval = @bank.collect_garbage
-        return unless interval
-
-        @released = (@released || 0) + 1
-        GC.start(full_mark: false, immediate_sweep: true) if (@released % interval).zero?
       end
 
       # (taus * stages, h * w): every stage of every tau's cascade.
@@ -326,11 +362,6 @@ module Spwf
 
     private
 
-    def validate_pairs!(pairs)
-      raise ArgumentError, "pairs must not be empty" if pairs.empty?
-      raise ArgumentError, "pairs must share one degree n" unless pairs.map(&:n).uniq.size == 1
-    end
-
     def configure_temporal(taus, fast_n, slow_n, dt)
       validate_temporal!(taus, fast_n, slow_n, dt)
       @taus = taus.map(&:to_f)
@@ -381,6 +412,7 @@ module Spwf
     end
 
     def build_weights(normalize)
+      @normalize = normalize
       @low_weight = weight([Levels.low_filter(n)])
       @pair_weight = weight(pair_tensors(normalize))
     end
@@ -388,7 +420,7 @@ module Spwf
     # The fast and slow outputs (stacked, (2B, h, w)) through every p and q:
     # (fast/slow, frame, p/q, pair, y, x), a view of one conv2d output.
     def pair_responses(stacked)
-      out = correlate(stacked.unsqueeze(1), @pair_weight, decimate ? 1 : 2**(level - 1))
+      out = correlate(stacked.unsqueeze(1), @pair_weight, dilation)
       out.view(2, stacked.shape[0] / 2, 2, num_pairs, *out.shape[2..])
     end
 
@@ -404,7 +436,7 @@ module Spwf
     def weight(tensors)
       stacked = Numo::SFloat.zeros(tensors.size, *tensors.first.shape.reverse)
       tensors.each_with_index { |tensor, i| stacked[i, true, true] = tensor.transpose }
-      Torch.from_numo(stacked).unsqueeze(1).to(device).clone
+      Torch.from_numo(stacked).clone.unsqueeze(1).to(device)
     end
 
     def from_numo(frames)
@@ -422,14 +454,35 @@ module Spwf
       x.squeeze(1)
     end
 
-    # x (B, 1, H, W) correlated with weight (C, 1, k, k) whose taps sit at
-    # offsets nu_range(n) * dilation, zeros outside: (B, C, H', W').
-    def correlate(x, weight, dilation, stride: 1)
+    # Where the pixels under the filters at places are in the flattened
+    # padded responses, height x width each. The pad before a pixel is the
+    # reach of the first tap, which so is at the pixel's own index.
+    def patch_index(places, height, width)
+      corners = Numo::Int64.cast(places).dot(Numo::Int64[height * width, width, 1])
+      (corners.reshape(places.size, 1) + tap_index(width)).flatten.dup
+    end
+
+    # The taps from the first one, in a flattened image of width.
+    def tap_index(width)
+      steps = (0..n).to_a
+      Numo::Int64.cast(steps.product(steps)).dot(Numo::Int64[width, 1]) * dilation
+    end
+
+    # The spacing of the pairs' taps in the frames they are applied to.
+    def dilation = decimate ? 1 : 2**(level - 1)
+
+    # x with the zeros around it that taps at nu_range(n) * dilation reach.
+    def pad(x, dilation)
       nu = QuadraturePair.nu_range(n)
       before = -nu.min * dilation
       after = nu.max * dilation
-      padded = Torch::NN::Functional.pad(x, [before, after, before, after])
-      Torch::NN::Functional.conv2d(padded, weight, stride: stride, dilation: dilation)
+      Torch::NN::Functional.pad(x, [before, after, before, after])
+    end
+
+    # x (B, 1, H, W) correlated with weight (C, 1, k, k) whose taps sit at
+    # offsets nu_range(n) * dilation, zeros outside: (B, C, H', W').
+    def correlate(x, weight, dilation, stride: 1)
+      Torch::NN::Functional.conv2d(pad(x, dilation), weight, stride: stride, dilation: dilation)
     end
   end
 end

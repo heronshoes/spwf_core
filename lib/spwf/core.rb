@@ -14,6 +14,7 @@ require_relative "mogmra"
 require_relative "gamma_cascade_filter"
 require_relative "motion_energy"
 require_relative "levels"
+require_relative "channel_forms"
 
 # Simple Pinwheel Framelet (SPwF) filter bank. Arai & Arai (2009).
 module Spwf
