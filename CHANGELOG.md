@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 - `TorchChannelSums` (`require "spwf/torch"`): sums of `sum` and `opponent` over the pairs, weighted, without computing
   the pairs. Each is a quadratic form of the pixels under the filters, so for n = 5 one sum over 48 pairs takes 35
   filters instead of 96. On the GPU and on the CPU one sum is 2 to 3 times faster than weighting the output of
