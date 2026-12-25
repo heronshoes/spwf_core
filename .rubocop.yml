@@ -41,6 +41,13 @@ Metrics/ClassLength:
     - "test/**/*"
   Max: 220
 
+# ChannelForms is matrix formulas, and the tests write the expected values
+# out as formulas: the operators count, not the branches.
+Metrics/AbcSize:
+  Exclude:
+    - "lib/spwf/channel_forms.rb"
+    - "test/**/*"
+
 Metrics/ModuleLength:
   Exclude:
     - "test/**/*"

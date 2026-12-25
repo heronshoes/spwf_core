@@ -48,6 +48,12 @@ module Spwf
     end
 
     class << self
+      # Raises ArgumentError unless pairs can go through one computation.
+      def check_set!(pairs)
+        raise ArgumentError, "pairs must not be empty" if pairs.empty?
+        raise ArgumentError, "pairs must share one degree n" unless pairs.map(&:n).uniq.size == 1
+      end
+
       # Lag indices nu = -r .. r+r_n (length n+1), Lemma 1's own index range.
       def nu_range(n)
         r, r_n = FilterMath.degree_params(n)
