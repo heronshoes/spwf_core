@@ -16,6 +16,6 @@ module Spwf
   # identical filter set independently to each of in_channels input
   # channels. Use with F.conv2d(x, weight, ..., groups: in_channels).
   def self.depthwise_conv_weight(filters, in_channels:)
-    Torch.from_numo(filters).float.unsqueeze(1).repeat(in_channels, 1, 1, 1)
+    Torch.from_numo(filters).clone.float.unsqueeze(1).repeat(in_channels, 1, 1, 1)
   end
 end

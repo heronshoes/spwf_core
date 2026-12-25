@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- Fixed: weights made from Numo could be read after Ruby had freed them, if the GC ran while they were being made
+  (on the CPU). They are copied first now; the values are unchanged.
+
 ## [0.3.0] - 2026-12-25
 
 - `TorchMotionEnergy` on the CPU: `sum` adds the squares instead of calling LibTorch's norm (much faster; values agree

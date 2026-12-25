@@ -143,7 +143,7 @@ module Spwf
     def temporal_matrix(size)
       @temporal_matrices ||= {}
       @temporal_matrices[size] ||= Temporal.matrix(self, size).then do |matrix|
-        Torch.from_numo(Numo::SFloat.cast(matrix)).to(device).clone
+        Torch.from_numo(Numo::SFloat.cast(matrix)).clone.to(device)
       end
     end
 
@@ -404,7 +404,7 @@ module Spwf
     def weight(tensors)
       stacked = Numo::SFloat.zeros(tensors.size, *tensors.first.shape.reverse)
       tensors.each_with_index { |tensor, i| stacked[i, true, true] = tensor.transpose }
-      Torch.from_numo(stacked).unsqueeze(1).to(device).clone
+      Torch.from_numo(stacked).clone.unsqueeze(1).to(device)
     end
 
     def from_numo(frames)
