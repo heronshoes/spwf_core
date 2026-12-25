@@ -8,6 +8,7 @@ require_relative "core"
 require_relative "grouped_conv"
 require_relative "pyramid_cascade"
 require_relative "torch_motion_energy"
+require_relative "torch_channel_sums"
 
 # Simple Pinwheel Framelet (SPwF) filter bank: the Torch-only additions.
 module Spwf
